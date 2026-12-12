@@ -3,9 +3,9 @@
 Contract
 --------
 ``FIELDS``
-    The names a summary carries.
+    The 18 names a summary carries -- no more, no fewer.
 ``build(answers, truth=None, metrics=None) -> dict``
-    Build a short summary for ``answers``.
+    Build the operational summary for one answer pass.
 """
 
 from __future__ import annotations
@@ -35,11 +35,37 @@ BYTES = FIELDS[17]
 def build(answers, truth=None, metrics=None):
     """Build the operational summary for ``answers``."""
     metrics = metrics or {}
-    summary = {
+    answers = list(answers)
+    reasons = dict(metrics.get("reject_reasons", {}))
+
+    matched = 0
+    if truth:
+        for answer in answers:
+            wanted = truth.get(answer.get("rid"))
+            if wanted is None:
+                continue
+            if (int(answer["total"]) == int(wanted[0])
+                    and list(answer["head"]) == list(wanted[1])):
+                matched += 1
+    share = (matched / len(answers)) if answers and truth else 0.0
+
+    return {
+        SEEN: int(metrics.get("rows_seen", 0)),
+        KEPT: int(metrics.get("accepted", 0)),
+        DISCARDED: int(metrics.get("rejected", 0)),
+        REASONS: reasons,
+        PROBES: int(metrics.get("requests_seen", 0)),
         ANSWERED: len(answers),
+        REFUSED: int(metrics.get("requests_rejected", 0)),
+        MATCHED: matched,
+        SHARE: share,
+        INTAKE: int(metrics.get("ingest_ops", 0)),
+        INDEX_COST: int(metrics.get("index_ops", 0)),
+        PROBE_COST: int(metrics.get("query_ops", 0)),
+        READS: int(metrics.get("index_reads", 0)),
         WARM: int(metrics.get("cache_hits", 0)),
         COLD: int(metrics.get("cache_misses", 0)),
-        DIGEST: "",
-        BYTES: 0,
+        KEYS_FIELD: int(metrics.get("cells", 0)),
+        DIGEST: str(metrics.get("digest", "")),
+        BYTES: int(metrics.get("bytes", 0)),
     }
-    return summary

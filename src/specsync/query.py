@@ -1,57 +1,42 @@
-"""Probe answering: turn probes into counted answers.
+"""Probe answering: cache-first counters, no full-table scans.
 
 Contract
 --------
 ``answer(index, cache, request, meter=None) -> {"rid": str, "total": int,
 "head": [str, ...]}``
-    One answer for one probe.
+    One answer for one already-validated probe.
 ``answer_all(index, cache, requests, meter=None) -> [answer, ...]``
-    One answer per probe, in input order.
+    One answer per probe in input order.  The pipeline validates the batch
+    first (via :func:`specsync.ingest.request_batch`); strictly invalid
+    probes never reach this layer, produce no answer and cost no work.
 
 Cost model
 ----------
-Every scanned record costs one ``query_ops`` unit.
+A warm store lookup is free: a replayed probe costs no ``query_ops`` and
+never touches the index.  A miss costs one ``query_ops`` unit, one index
+read (``index_reads``) and a store write, so the second pass over the same
+requests is strictly cheaper than the first.
 """
 
 from __future__ import annotations
 
-from .ingest import bump, ID_FIELD
-
-
-def _field_of(request):
-    field = request.get("facet")
-    return field if isinstance(field, str) else ""
-
-
-def _value_of(request):
-    return request.get("key")
-
-
-def _want_of(request):
-    want = request.get("want")
-    if isinstance(want, bool) or not isinstance(want, int):
-        return 3
-    return min(max(want, 0), 8)
+from .ingest import bump
 
 
 def answer(index, cache, request, meter=None):
-    """Answer one probe by walking the kept records and refreshing the store."""
-    field = _field_of(request)
-    value = _value_of(request)
-    want = _want_of(request)
-    total = 0
-    heads = []
-    for record in getattr(index, "records", []):
+    """Answer one validated probe from the store, falling back to counters."""
+    kind = request["facet"]
+    value = request["key"]
+    want = request["want"]
+    stat = cache.lookup(kind, value, meter)
+    if stat is None:
         bump(meter, "query_ops")
-        if record.get(field) == value:
-            total += 1
-            heads.append(record[ID_FIELD])
-    heads.sort()
-    if cache is not None:
-        cache.store(field, value, {"n": total, "top": heads}, meter)
-    return {"rid": request.get("rid"), "total": total, "head": heads[:want]}
+        stat = index.examine(kind, value, meter)
+        cache.store(kind, value, stat, meter)
+    return {"rid": request["rid"], "total": stat["n"],
+            "head": list(stat["top"])[:want]}
 
 
 def answer_all(index, cache, requests, meter=None):
-    """Answer every probe in input order."""
+    """Answer every validated probe in input order."""
     return [answer(index, cache, request, meter) for request in requests]
